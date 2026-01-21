@@ -34,7 +34,9 @@ type Match = {
     status: string;
     confirmed_count: number;
     user_rsvp: boolean;
+    user_declined: boolean;
     has_teams: boolean;
+    is_past: boolean;
 };
 
 export default function TeamDetailsScreen() {
@@ -47,6 +49,7 @@ export default function TeamDetailsScreen() {
     const [currentUserRole, setCurrentUserRole] = useState<string | null>(null);
     const [promotingId, setPromotingId] = useState<string | null>(null);
     const [rsvpLoading, setRsvpLoading] = useState<string | null>(null);
+    const [activeTab, setActiveTab] = useState<'matches' | 'members'>('matches');
     const { theme, colors } = useTheme();
     const { width } = useWindowDimensions();
 
@@ -118,24 +121,34 @@ export default function TeamDetailsScreen() {
                 .from('matches')
                 .select(`
                     *,
-                    match_players(user_id, team)
+                    match_players(user_id, team, status)
                 `)
                 .eq('group_id', groupId)
-                .eq('status', 'open')
+                .in('status', ['open', 'finished'])
                 .order('scheduled_at', { ascending: true });
 
             if (matchesError) throw matchesError;
 
-            const formattedMatches = matchesData.map((m: any) => ({
-                id: m.id,
-                sport: m.sport,
-                scheduled_at: m.scheduled_at,
-                location: m.location,
-                status: m.status,
-                confirmed_count: m.match_players?.length || 0,
-                user_rsvp: user ? m.match_players?.some((p: any) => p.user_id === user.id) : false,
-                has_teams: m.match_players?.some((p: any) => p.team !== null) || false
-            }));
+            const formattedMatches = matchesData.map((m: any) => {
+                const myRsvp = user ? m.match_players?.find((p: any) => p.user_id === user.id) : null;
+                // Confirmed count only counts 'confirmed'
+                const confirmedCount = m.match_players?.filter((p: any) => p.status === 'confirmed').length || 0;
+
+                const isPast = new Date(m.scheduled_at) < new Date();
+
+                return {
+                    id: m.id,
+                    sport: m.sport,
+                    scheduled_at: m.scheduled_at,
+                    location: m.location,
+                    status: m.status,
+                    confirmed_count: confirmedCount,
+                    user_rsvp: myRsvp?.status === 'confirmed',
+                    user_declined: myRsvp?.status === 'declined',
+                    has_teams: m.match_players?.some((p: any) => p.team !== null && p.status === 'confirmed') || false,
+                    is_past: isPast
+                };
+            });
             setMatches(formattedMatches);
 
         } catch (error) {
@@ -152,21 +165,21 @@ export default function TeamDetailsScreen() {
         if (!currentUser) return;
         setRsvpLoading(matchId);
         try {
-            if (willGo) {
-                // Insert into match_players
-                const { error } = await supabase
-                    .from('match_players')
-                    .insert({ match_id: matchId, user_id: currentUser });
-                if (error && error.code !== '23505') throw error; // Ignore if already there
-            } else {
-                // Remove from match_players
-                const { error } = await supabase
-                    .from('match_players')
-                    .delete()
-                    .eq('match_id', matchId)
-                    .eq('user_id', currentUser);
-                if (error) throw error;
-            }
+            const status = willGo ? 'confirmed' : 'declined';
+
+            // Upsert: Insert or Update based on match_id + user_id unique constraint
+            const { error } = await supabase
+                .from('match_players')
+                .upsert(
+                    {
+                        match_id: matchId,
+                        user_id: currentUser,
+                        status: status
+                    },
+                    { onConflict: 'match_id, user_id' }
+                );
+
+            if (error) throw error;
             await fetchTeamDetails();
         } catch (error: any) {
             Alert.alert('Erro', 'Não foi possível confirmar presença.');
@@ -208,6 +221,59 @@ export default function TeamDetailsScreen() {
             } catch (error) {
                 console.error(error);
             }
+        }
+    };
+
+    const handleDeleteMatch = async (matchId: string) => {
+        if (!isCaptain) return;
+
+        const confirmDelete = () => {
+            if (Platform.OS === 'web') {
+                return window.confirm('Tem certeza que deseja excluir esta partida?');
+            }
+            return new Promise((resolve) => {
+                Alert.alert(
+                    'Excluir Partida',
+                    'Tem certeza que deseja excluir esta partida?',
+                    [
+                        { text: 'Cancelar', style: 'cancel', onPress: () => resolve(false) },
+                        { text: 'Excluir', style: 'destructive', onPress: () => resolve(true) }
+                    ]
+                );
+            });
+        }
+
+        const confirmed = await confirmDelete();
+        if (!confirmed) return;
+
+        try {
+            // 1. Delete players/RSVPs first (Manual Cascade)
+            const { error: playersError } = await supabase
+                .from('match_players')
+                .delete()
+                .eq('match_id', matchId);
+
+            if (playersError) throw playersError;
+
+            // 2. Delete the match - using select() to verify it actually happened
+            const { error, data } = await supabase
+                .from('matches')
+                .delete()
+                .eq('id', matchId)
+                .select();
+
+            if (error) throw error;
+
+            // Check if anything was actually deleted
+            if (!data || data.length === 0) {
+                throw new Error('Nenhuma partida foi excluída. Verifique suas permissões (RLS).');
+            }
+
+            setMatches(prev => prev.filter(m => m.id !== matchId));
+            Alert.alert('Sucesso', 'Partida excluída permanentemente.');
+        } catch (error: any) {
+            console.error('Error deleting match:', error);
+            Alert.alert('Erro', error.message || 'Não foi possível excluir a partida.');
         }
     };
 
@@ -352,8 +418,8 @@ export default function TeamDetailsScreen() {
                 <AppHeader title="TIME" showBack={true} />
                 <View style={styles.loadingContainer}>
                     <Text style={{ color: colors.text }}>Time não encontrado ou erro no carregamento.</Text>
-                    <Pressable onPress={() => router.replace('/dashboard')} style={[styles.outlineButton, { marginTop: 20 }]}>
-                        <Text style={[styles.outlineButtonText, { color: colors.text }]}>Voltar ao Início</Text>
+                    <Pressable onPress={() => router.replace('/dashboard')} style={[styles.settingsBtn, { marginTop: 20, width: 200 }]}>
+                        <Text style={styles.settingsBtnText}>Voltar ao Início</Text>
                     </Pressable>
                 </View>
             </SafeAreaView>
@@ -369,210 +435,232 @@ export default function TeamDetailsScreen() {
                     showLogout={true}
                 />
                 <ResponsiveContainer>
-                    <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-                        {/* ... hero section ... */}
-                        <View style={styles.heroSection}>
-                            <View style={styles.heroContent}>
-                                <View style={[styles.teamIcon, { backgroundColor: '#fff', borderColor: Colors.brand.gold }]}>
+                    <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={Platform.OS === 'web'}>
+                        {/* Team Header */}
+                        <View style={styles.headerHero}>
+                            <View style={styles.teamBadgeContainer}>
+                                <View style={styles.teamIconCircle}>
                                     <Text style={styles.teamIconText}>{group.name.substring(0, 2).toUpperCase()}</Text>
                                 </View>
                                 <View>
-                                    <Text style={[
-                                        styles.heroTitle,
-                                        {
-                                            color: colors.text,
-                                            fontSize: width < 380 ? 24 : 32
-                                        }
-                                    ]}>
-                                        {group.name}
-                                    </Text>
-                                    <Text style={[styles.heroSubtitle, { color: colors.subText }]}>
-                                        {members.length} / {group.max_players} Jogadores
-                                    </Text>
+                                    <Text style={[styles.teamName, { color: colors.text }]}>{group.name}</Text>
+                                    <View style={styles.codeRow}>
+                                        <Text style={[styles.codeLabel, { color: colors.subText }]}>CÓDIGO:</Text>
+                                        <Text style={[styles.codeValue, { color: Colors.brand.gold }]}>{group.code}</Text>
+                                    </View>
                                 </View>
                             </View>
                         </View>
 
-                        {/* ... invite code card ... */}
-                        <View style={styles.card}>
-                            <View style={styles.cardHeader}>
-                                <Text style={styles.cardTitle}>CÓDIGO DE CONVITE</Text>
+                        {/* Invite Actions Card */}
+                        <View style={styles.inviteCard}>
+                            <View style={styles.inviteCardHeader}>
+                                <Text style={styles.inviteCardTitle}>CONVIDAR AMIGOS</Text>
                             </View>
-                            <Pressable onPress={copyCode}>
-                                <Text style={[
-                                    styles.highlightCode,
-                                    { fontSize: width < 380 ? 32 : 40 }
-                                ]}>
-                                    {group.code}
-                                </Text>
-                            </Pressable>
-                            <View style={styles.row}>
-                                <Pressable style={styles.secondaryButton} onPress={copyCode}>
-                                    <Text style={styles.secondaryButtonText}>COPIAR</Text>
+                            <View style={styles.inviteActions}>
+                                <Pressable style={styles.inviteBtn} onPress={copyCode}>
+                                    <Text style={styles.inviteBtnText}>COPIAR</Text>
                                 </Pressable>
-                                <Pressable style={styles.secondaryButton} onPress={shareCode}>
-                                    <Text style={styles.secondaryButtonText}>COMPARTILHAR</Text>
+                                <Pressable style={styles.inviteBtn} onPress={shareCode}>
+                                    <Text style={styles.inviteBtnText}>COMPARTILHAR</Text>
                                 </Pressable>
                             </View>
                         </View>
 
+                        {/* Administration Section (Match Creation) */}
                         {isCaptain && (
                             <Pressable
-                                style={styles.actionButton}
+                                style={styles.createMatchBtn}
                                 onPress={() => router.push({
                                     pathname: '/game/new',
                                     params: { groupId: group.id, groupName: group.name }
                                 })}
                             >
-                                <Text style={styles.actionButtonIcon}>📅</Text>
+                                <View style={styles.createMatchIcon}>
+                                    <Text style={{ fontSize: 24 }}>📅</Text>
+                                </View>
                                 <View>
-                                    <Text style={styles.actionButtonTitle}>MARCAR PARTIDA</Text>
-                                    <Text style={styles.actionButtonSubtitle}>Agende o próximo jogo</Text>
+                                    <Text style={styles.createMatchTitle}>MARCAR PARTIDA</Text>
+                                    <Text style={styles.createMatchSubtitle}>Agende o próximo jogo</Text>
                                 </View>
                             </Pressable>
                         )}
 
-                        <View style={styles.sectionHeader}>
-                            <Text style={[styles.sectionTitle, { color: colors.text }]}>PRÓXIMAS PARTIDAS</Text>
-                            <View style={styles.matchCountBadge}>
-                                <Text style={styles.matchCountText}>{matches.length}</Text>
-                            </View>
+                        {/* Tabs */}
+                        <View style={styles.tabsContainer}>
+                            <Pressable
+                                style={[styles.tab, activeTab === 'matches' && styles.activeTab]}
+                                onPress={() => setActiveTab('matches')}
+                            >
+                                <Text style={[styles.tabText, activeTab === 'matches' && styles.activeTabText]}>PARTIDAS</Text>
+                            </Pressable>
+                            <Pressable
+                                style={[styles.tab, activeTab === 'members' && styles.activeTab]}
+                                onPress={() => setActiveTab('members')}
+                            >
+                                <Text style={[styles.tabText, activeTab === 'members' && styles.activeTabText]}>JOGADORES</Text>
+                            </Pressable>
                         </View>
 
-                        {matches.length === 0 ? (
-                            <View style={styles.emptyMatches}>
-                                <Text style={styles.emptyMatchesText}>Nenhuma partida agendada.</Text>
-                            </View>
-                        ) : (
-                            <View style={styles.matchList}>
-                                {matches.map(match => (
-                                    <View key={match.id} style={styles.matchCard}>
-                                        <Pressable
-                                            style={styles.matchInfo}
-                                            onPress={() => router.push(`/game/${match.id}`)}
-                                        >
-                                            <View style={styles.sportBadge}>
-                                                <Text style={styles.sportText}>{match.sport}</Text>
-                                            </View>
-                                            <Text style={styles.matchDate}>
-                                                {new Date(match.scheduled_at).toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: 'long' })}
-                                            </Text>
-                                            <Text style={styles.matchTime}>
-                                                🕒 {new Date(match.scheduled_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
-                                            </Text>
-                                            <Text style={styles.matchLocation}>📍 {match.location}</Text>
+                        {activeTab === 'matches' ? (
+                            <View style={styles.matchesList}>
+                                {matches.length === 0 ? (
+                                    <View style={styles.emptyContainer}>
+                                        <Text style={styles.emptyText}>Nenhuma partida agendada.</Text>
+                                    </View>
+                                ) : (
+                                    matches.map(match => (
+                                        <View key={match.id} style={styles.matchCardContainer}>
+                                            <Pressable
+                                                style={styles.matchCard}
+                                                onPress={() => router.push(`/game/${match.id}`)}
+                                            >
+                                                <View style={styles.matchBadgeArea}>
+                                                    <View style={styles.sportTag}>
+                                                        <Text style={styles.sportTagText}>{match.sport.toUpperCase()}</Text>
+                                                    </View>
+                                                    <View style={styles.statusRow}>
+                                                        <View style={[styles.statusDot, { backgroundColor: match.status === 'open' ? '#4CD964' : '#FFD700' }]} />
+                                                        <Text style={[styles.statusText, { color: match.status === 'open' ? '#4CD964' : '#FFD700' }]}>
+                                                            {match.status === 'open' ? 'Aberta' : 'Iniciada'}
+                                                        </Text>
+                                                    </View>
+                                                </View>
 
-                                            <View style={styles.confirmedDisplay}>
-                                                <Text style={styles.confirmedText}>
-                                                    ✅ {match.confirmed_count} JOGADORES CONFIRMADOS
-                                                </Text>
-                                            </View>
+                                                <View style={styles.matchMainInfo}>
+                                                    <View style={styles.dateTimeContainer}>
+                                                        <View style={styles.dateBox}>
+                                                            <Text style={styles.dateDay}>{new Date(match.scheduled_at).getDate()}</Text>
+                                                            <Text style={styles.dateMonth}>
+                                                                {new Date(match.scheduled_at).toLocaleDateString('pt-BR', { month: 'short' }).toUpperCase()}
+                                                            </Text>
+                                                        </View>
+                                                        <View style={styles.timeInfo}>
+                                                            <Text style={styles.matchTime}>
+                                                                {new Date(match.scheduled_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                                                            </Text>
+                                                            <Text style={styles.matchLocation} numberOfLines={1}>{match.location}</Text>
+                                                        </View>
+                                                    </View>
 
-                                            {match.has_teams && (
-                                                <View style={styles.viewTeamsBadge}>
-                                                    <Text style={styles.viewTeamsText}>⚽ VISUALIZAR TIMES</Text>
+                                                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                                                        {isCaptain && (
+                                                            <Pressable
+                                                                onPress={(e) => {
+                                                                    e.stopPropagation();
+                                                                    handleDeleteMatch(match.id);
+                                                                }}
+                                                                style={{ padding: 8, backgroundColor: 'rgba(239, 68, 68, 0.15)', borderRadius: 12 }}
+                                                            >
+                                                                <Text style={{ fontSize: 16 }}>🗑️</Text>
+                                                            </Pressable>
+                                                        )}
+                                                        <View style={styles.matchArrow}>
+                                                            <Text style={styles.arrowText}>→</Text>
+                                                        </View>
+                                                    </View>
+                                                </View>
+
+                                                <View style={styles.confirmedRow}>
+                                                    <Text style={styles.confirmedText}>
+                                                        ✅ {match.confirmed_count} JOGADORES CONFIRMADOS
+                                                    </Text>
+                                                </View>
+                                            </Pressable>
+
+                                            {!match.is_past ? (
+                                                <View style={styles.rsvpActions}>
+                                                    <Pressable
+                                                        style={[styles.rsvpBtn, match.user_rsvp && styles.rsvpBtnActive]}
+                                                        onPress={() => handleRSVP(match.id, true)}
+                                                        disabled={rsvpLoading === match.id}
+                                                    >
+                                                        <Text style={[styles.rsvpBtnText, match.user_rsvp && styles.rsvpBtnTextActive]}>
+                                                            {rsvpLoading === match.id && !match.user_rsvp ? '...' : 'VOU'}
+                                                        </Text>
+                                                    </Pressable>
+                                                    <Pressable
+                                                        style={[styles.rsvpBtn, match.user_declined && styles.rsvpBtnInactive]}
+                                                        onPress={() => handleRSVP(match.id, false)}
+                                                        disabled={rsvpLoading === match.id}
+                                                    >
+                                                        <Text style={[styles.rsvpBtnText, match.user_declined && styles.rsvpBtnTextInactive]}>
+                                                            {rsvpLoading === match.id && match.user_rsvp ? '...' : 'NÃO VOU'}
+                                                        </Text>
+                                                    </Pressable>
+                                                </View>
+                                            ) : (
+                                                <View style={[styles.rsvpActions, { justifyContent: 'center', padding: 16, backgroundColor: 'rgba(0,0,0,0.2)' }]}>
+                                                    <Text style={{ color: 'gray', fontWeight: 'bold' }}>PARTIDA FINALIZADA</Text>
                                                 </View>
                                             )}
-                                        </Pressable>
-
-                                        <View style={styles.rsvpActions}>
-                                            <Pressable
-                                                style={[
-                                                    styles.rsvpButton,
-                                                    match.user_rsvp && styles.rsvpButtonActive,
-                                                    rsvpLoading === match.id && { opacity: 0.5 }
-                                                ]}
-                                                onPress={() => handleRSVP(match.id, true)}
-                                                disabled={rsvpLoading === match.id}
-                                            >
-                                                <Text style={[styles.rsvpButtonText, match.user_rsvp && styles.rsvpButtonTextActive]}>
-                                                    {rsvpLoading === match.id && match.user_rsvp ? '...' : 'VOU'}
-                                                </Text>
-                                            </Pressable>
-                                            <Pressable
-                                                style={[
-                                                    styles.rsvpButton,
-                                                    !match.user_rsvp && styles.rsvpButtonInactive,
-                                                    rsvpLoading === match.id && { opacity: 0.5 }
-                                                ]}
-                                                onPress={() => handleRSVP(match.id, false)}
-                                                disabled={rsvpLoading === match.id}
-                                            >
-                                                <Text style={[styles.rsvpButtonText, !match.user_rsvp && styles.rsvpButtonTextInactive]}>
-                                                    {rsvpLoading === match.id && !match.user_rsvp ? '...' : 'NÃO VOU'}
-                                                </Text>
-                                            </Pressable>
                                         </View>
+                                    ))
+                                )}
+                            </View>
+                        ) : (
+                            <View style={styles.membersList}>
+                                {members.map(member => (
+                                    <View key={member.user_id} style={styles.memberCard}>
+                                        {member.avatar_url ? (
+                                            <Image
+                                                source={{ uri: member.avatar_url }}
+                                                style={styles.memberAvatar}
+                                                resizeMode="cover"
+                                            />
+                                        ) : (
+                                            <View style={[styles.memberAvatar, styles.memberAvatarPlaceholder]}>
+                                                <Text style={styles.memberAvatarText}>{member.full_name.substring(0, 1).toUpperCase()}</Text>
+                                            </View>
+                                        )}
+                                        <View style={styles.memberInfo}>
+                                            <Text style={styles.memberName}>{member.full_name}</Text>
+                                            <Text style={[styles.memberRole, { color: colors.subText }]}>
+                                                {member.role === 'owner' ? 'Dono' : member.role === 'captain' ? 'Capitão' : 'Jogador'}
+                                            </Text>
+                                        </View>
+                                        {isCaptain && member.role === 'member' && (
+                                            <Pressable
+                                                style={styles.promoteBtn}
+                                                onPress={() => handlePromoteToCaptain(member.user_id)}
+                                                disabled={!!promotingId}
+                                            >
+                                                {promotingId === member.user_id ? (
+                                                    <ActivityIndicator size="small" color={Colors.brand.gold} />
+                                                ) : (
+                                                    <Text style={styles.promoteBtnText}>PROMOVER</Text>
+                                                )}
+                                            </Pressable>
+                                        )}
+                                        {(member.role === 'owner' || member.role === 'captain') && (
+                                            <View style={styles.captainBadge}>
+                                                <Text style={styles.captainBadgeText}>C</Text>
+                                            </View>
+                                        )}
                                     </View>
                                 ))}
                             </View>
                         )}
 
-                        <Text style={[styles.sectionTitle, { color: colors.text, marginTop: 40 }]}>ELENCO DO TIME</Text>
-
-                        <View style={styles.membersList}>
-                            {members.map(member => (
-                                <View key={member.user_id} style={styles.memberCard}>
-                                    {member.avatar_url ? (
-                                        <Image
-                                            source={{ uri: member.avatar_url }}
-                                            style={styles.memberAvatar}
-                                            resizeMode="cover"
-                                        />
-                                    ) : (
-                                        <View style={[styles.memberAvatar, { backgroundColor: '#eee' }]}>
-                                            <Text style={styles.memberAvatarText}>{member.full_name.substring(0, 1)}</Text>
-                                        </View>
-                                    )}
-                                    <View style={styles.memberInfo}>
-                                        <Text style={styles.memberName}>{member.full_name}</Text>
-                                        <Text style={styles.memberRole}>{member.role === 'owner' ? 'Criador' : member.role === 'captain' ? 'Capitão' : 'Jogador'}</Text>
-                                    </View>
-                                    {(isCaptain && member.role === 'member') && (
-                                        <Pressable
-                                            style={[styles.promoteButton, promotingId === member.user_id && { opacity: 0.7 }, { zIndex: 10 }]}
-                                            onPress={() => {
-                                                console.log('Button pressed for:', member.user_id);
-                                                handlePromoteToCaptain(member.user_id);
-                                            }}
-                                            disabled={!!promotingId}
-                                            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                                        >
-                                            {promotingId === member.user_id ? (
-                                                <ActivityIndicator size="small" color={Colors.brand.gold} />
-                                            ) : (
-                                                <Text style={styles.promoteButtonText}>PROMOVER</Text>
-                                            )}
-                                        </Pressable>
-                                    )}
-                                    {(member.role === 'owner' || member.role === 'captain') && (
-                                        <View style={styles.adminBadge}>
-                                            <Text style={styles.adminBadgeText}>C</Text>
-                                        </View>
-                                    )}
-                                </View>
-                            ))}
-                        </View>
-
-                        <View style={styles.adminArea}>
+                        <View style={styles.footerActions}>
                             {isCaptain && (
                                 <Pressable
-                                    style={styles.outlineButton}
+                                    style={styles.settingsBtn}
                                     onPress={() => router.push(`/team/edit/${id}`)}
                                 >
-                                    <Text style={[styles.outlineButtonText, { color: colors.subText }]}>Configurações do Time</Text>
+                                    <Text style={styles.settingsBtnText}>Configurações do Time</Text>
                                 </Pressable>
                             )}
 
                             <Pressable
-                                style={[styles.outlineButton, { marginTop: 12, borderColor: '#ff4444' }]}
+                                style={styles.leaveBtn}
                                 onPress={handleLeaveTeam}
                             >
-                                <Text style={[styles.outlineButtonText, { color: '#ff4444' }]}>Sair do Time</Text>
+                                <Text style={styles.leaveBtnText}>Sair do Time</Text>
                             </Pressable>
                         </View>
                     </ScrollView>
-                </ResponsiveContainer>
+                </ResponsiveContainer >
             </View >
         </SafeAreaView >
     );
@@ -582,339 +670,440 @@ const styles = StyleSheet.create({
     container: {
         flex: 1,
     },
+    loadingContainer: {
+        flex: 1,
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
     content: {
-        padding: Platform.OS === 'web' ? 40 : 20,
-        paddingTop: 32,
-        maxWidth: 1200,
+        paddingBottom: 80,
+        maxWidth: 800,
         width: '100%',
         alignSelf: 'center',
     },
-    heroSection: {
-        marginBottom: 32,
+    headerHero: {
+        padding: 24,
     },
-    heroContent: {
+    teamBadgeContainer: {
         flexDirection: 'row',
         alignItems: 'center',
+        gap: 20,
     },
-    teamIcon: {
-        width: 80,
-        height: 80,
+    teamIconCircle: {
+        width: 72,
+        height: 72,
         borderRadius: 24,
+        backgroundColor: Colors.brand.gold,
         justifyContent: 'center',
         alignItems: 'center',
-        marginRight: 20,
-        borderWidth: 2,
-    },
-    teamIconText: {
-        fontSize: 32,
-        fontWeight: '900',
-        color: Colors.brand.purple,
-    },
-    heroTitle: {
-        fontSize: 32,
-        fontWeight: '900',
-        marginBottom: 4,
-    },
-    heroSubtitle: {
-        fontSize: 16,
-        fontWeight: '600',
-    },
-    card: {
-        backgroundColor: Colors.brand.purple,
-        borderRadius: 20,
-        padding: 24,
-        marginBottom: 24,
-        borderWidth: 1,
-        borderColor: Colors.brand.gold,
-        shadowColor: "#000",
+        shadowColor: Colors.brand.gold,
         shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.2,
+        shadowOpacity: 0.3,
         shadowRadius: 8,
         elevation: 6,
     },
-    cardHeader: {
-        marginBottom: 12,
+    teamIconText: {
+        color: '#000',
+        fontWeight: '900',
+        fontSize: 28,
     },
-    cardTitle: {
-        color: Colors.brand.gold,
-        fontSize: 12,
-        fontWeight: 'bold',
+    teamName: {
+        fontSize: 24,
+        fontWeight: '900',
+        marginBottom: 6,
+        letterSpacing: -0.5,
+    },
+    codeRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+    },
+    codeLabel: {
+        fontSize: 10,
+        fontWeight: '900',
         letterSpacing: 1,
     },
-    highlightCode: {
-        fontSize: 40,
+    codeValue: {
+        fontSize: 14,
         fontWeight: '900',
-        color: '#fff',
-        letterSpacing: 4,
-        marginBottom: 24,
-        fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
+        letterSpacing: 1,
     },
-    row: {
+    inviteCard: {
+        backgroundColor: Colors.brand.purple,
+        marginHorizontal: 24,
+        padding: 20,
+        borderRadius: 20,
+        borderWidth: 1.5,
+        borderColor: 'rgba(255,215,0,0.15)',
+        marginBottom: 24,
+    },
+    inviteCardHeader: {
+        marginBottom: 16,
+    },
+    inviteCardTitle: {
+        color: '#fff',
+        fontSize: 12,
+        fontWeight: '900',
+        letterSpacing: 1,
+    },
+    inviteActions: {
         flexDirection: 'row',
         gap: 12,
     },
-    secondaryButton: {
+    inviteBtn: {
         flex: 1,
-        backgroundColor: 'rgba(255,255,255,0.1)',
+        backgroundColor: 'rgba(255,255,255,0.08)',
         paddingVertical: 12,
         borderRadius: 12,
         alignItems: 'center',
         borderWidth: 1,
-        borderColor: 'rgba(255,255,255,0.2)',
+        borderColor: 'rgba(255,255,255,0.1)',
     },
-    secondaryButtonText: {
+    inviteBtnText: {
         color: '#fff',
-        fontWeight: 'bold',
+        fontWeight: '800',
         fontSize: 12,
+        letterSpacing: 0.5,
     },
-    actionButton: {
+    createMatchBtn: {
         flexDirection: 'row',
         alignItems: 'center',
         backgroundColor: Colors.brand.gold,
-        padding: 24,
-        borderRadius: 20,
-        marginBottom: 40,
+        marginHorizontal: 24,
+        padding: 20,
+        borderRadius: 24,
+        marginBottom: 32,
         shadowColor: Colors.brand.gold,
-        shadowOffset: { width: 0, height: 4 },
+        shadowOffset: { width: 0, height: 6 },
         shadowOpacity: 0.3,
-        shadowRadius: 10,
+        shadowRadius: 12,
         elevation: 8,
     },
-    actionButtonIcon: {
-        fontSize: 32,
+    createMatchIcon: {
+        width: 54,
+        height: 54,
+        borderRadius: 16,
+        backgroundColor: 'rgba(0,0,0,0.1)',
+        justifyContent: 'center',
+        alignItems: 'center',
         marginRight: 20,
     },
-    actionButtonTitle: {
-        fontSize: 20,
+    createMatchTitle: {
+        fontSize: 18,
         fontWeight: '900',
         color: '#000',
-        marginBottom: 4,
+        letterSpacing: -0.5,
     },
-    actionButtonSubtitle: {
-        fontSize: 14,
-        color: '#333',
-        fontWeight: '600',
+    createMatchSubtitle: {
+        fontSize: 13,
+        color: 'rgba(0,0,0,0.6)',
+        fontWeight: '700',
     },
-    sectionTitle: {
-        fontSize: 20,
+    tabsContainer: {
+        flexDirection: 'row',
+        paddingHorizontal: 24,
+        gap: 16,
+        marginBottom: 24,
+    },
+    tab: {
+        paddingVertical: 10,
+        paddingHorizontal: 20,
+        borderRadius: 12,
+        backgroundColor: 'rgba(255,255,255,0.05)',
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.05)',
+    },
+    activeTab: {
+        backgroundColor: Colors.brand.purple,
+        borderColor: 'rgba(255,215,0,0.2)',
+        shadowColor: "#000",
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.2,
+        shadowRadius: 6,
+        elevation: 4,
+    },
+    tabText: {
+        color: 'rgba(255,255,255,0.4)',
         fontWeight: '900',
-        marginBottom: 16,
+        fontSize: 12,
         letterSpacing: 1,
     },
+    activeTabText: {
+        color: Colors.brand.gold,
+    },
+    matchesList: {
+        paddingHorizontal: 24,
+        gap: 20,
+    },
+    matchCardContainer: {
+        backgroundColor: Colors.brand.purple,
+        borderRadius: 28,
+        overflow: 'hidden',
+        borderWidth: 1.5,
+        borderColor: 'rgba(255,215,0,0.15)',
+        shadowColor: "#000",
+        shadowOffset: { width: 0, height: 10 },
+        shadowOpacity: 0.3,
+        shadowRadius: 15,
+        elevation: 10,
+    },
+    matchCard: {
+        padding: 20,
+    },
+    matchBadgeArea: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginBottom: 16,
+    },
+    sportTag: {
+        backgroundColor: 'rgba(255,215,0,0.1)',
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: 'rgba(255,215,0,0.2)',
+    },
+    sportTagText: {
+        color: Colors.brand.gold,
+        fontWeight: '900',
+        fontSize: 10,
+        letterSpacing: 2,
+    },
+    statusRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+    },
+    statusDot: {
+        width: 8,
+        height: 8,
+        borderRadius: 4,
+    },
+    statusText: {
+        fontSize: 11,
+        fontWeight: '900',
+        textTransform: 'uppercase',
+        letterSpacing: 0.5,
+    },
+    matchMainInfo: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        marginBottom: 20,
+    },
+    dateTimeContainer: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 16,
+    },
+    dateBox: {
+        width: 56,
+        height: 56,
+        borderRadius: 16,
+        backgroundColor: 'rgba(255,255,255,0.06)',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    dateDay: {
+        color: '#fff',
+        fontSize: 22,
+        fontWeight: '900',
+    },
+    dateMonth: {
+        color: 'rgba(255,255,255,0.4)',
+        fontSize: 10,
+        fontWeight: '900',
+    },
+    timeInfo: {
+        gap: 2,
+    },
+    matchTime: {
+        color: '#fff',
+        fontSize: 20,
+        fontWeight: '900',
+    },
+    matchLocation: {
+        color: 'rgba(255,255,255,0.5)',
+        fontSize: 13,
+        fontWeight: '700',
+        maxWidth: 180,
+    },
+    matchArrow: {
+        width: 40,
+        height: 40,
+        borderRadius: 20,
+        backgroundColor: 'rgba(255,255,255,0.05)',
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    arrowText: {
+        color: '#fff',
+        fontSize: 18,
+    },
+    confirmedRow: {
+        borderTopWidth: 1,
+        borderTopColor: 'rgba(255,255,255,0.06)',
+        paddingTop: 16,
+    },
+    confirmedText: {
+        color: Colors.brand.gold,
+        fontSize: 11,
+        fontWeight: '900',
+        letterSpacing: 0.5,
+    },
+    rsvpActions: {
+        flexDirection: 'row',
+        borderTopWidth: 1.5,
+        borderTopColor: 'rgba(255,255,255,0.08)',
+    },
+    rsvpBtn: {
+        flex: 1,
+        paddingVertical: 18,
+        alignItems: 'center',
+        backgroundColor: 'rgba(255,255,255,0.02)',
+    },
+    rsvpBtnActive: {
+        backgroundColor: 'rgba(76,217,100,0.15)',
+    },
+    rsvpBtnInactive: {
+        backgroundColor: 'rgba(239,68,68,0.25)', // Increased opacity
+        borderTopWidth: 2,
+        borderColor: '#EF4444' // Add border to emphasize selection
+    },
+    rsvpBtnText: {
+        color: 'rgba(255,255,255,0.3)',
+        fontSize: 13,
+        fontWeight: '900',
+        letterSpacing: 2,
+    },
+    rsvpBtnTextActive: {
+        color: '#4CD964',
+    },
+    rsvpBtnTextInactive: {
+        color: '#EF4444',
+    },
     membersList: {
+        paddingHorizontal: 24,
         gap: 12,
     },
     memberCard: {
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: '#4b0082',
-        padding: 16,
-        borderRadius: 16,
+        backgroundColor: 'rgba(255,255,255,0.03)',
+        padding: 14,
+        borderRadius: 20,
         borderWidth: 1,
-        borderColor: 'rgba(255, 215, 0, 0.3)',
+        borderColor: 'rgba(255,255,255,0.05)',
     },
     memberAvatar: {
         width: 48,
         height: 48,
-        borderRadius: 24,
+        borderRadius: 16,
+        marginRight: 16,
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.1)',
+        backgroundColor: '#111',
+    },
+    memberAvatarPlaceholder: {
+        backgroundColor: 'rgba(255,215,0,0.1)',
         justifyContent: 'center',
         alignItems: 'center',
-        marginRight: 16,
     },
     memberAvatarText: {
         fontSize: 18,
-        fontWeight: 'bold',
-        color: '#000',
+        fontWeight: '900',
+        color: Colors.brand.gold,
     },
     memberInfo: {
         flex: 1,
     },
     memberName: {
         color: '#fff',
-        fontWeight: 'bold',
+        fontWeight: '900',
         fontSize: 16,
         marginBottom: 2,
     },
     memberRole: {
-        color: '#ccc',
-        fontSize: 12,
+        fontSize: 11,
+        fontWeight: '800',
+        textTransform: 'uppercase',
+        letterSpacing: 0.5,
+        opacity: 0.7,
     },
-    adminBadge: {
-        backgroundColor: Colors.brand.gold,
-        width: 24,
-        height: 24,
-        borderRadius: 12,
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-    adminBadgeText: {
-        fontSize: 14,
-        fontWeight: '900',
-        color: '#000',
-    },
-    promoteButton: {
-        backgroundColor: 'rgba(255, 215, 0, 0.15)',
+    promoteBtn: {
+        backgroundColor: 'rgba(255,215,0,0.1)',
         paddingHorizontal: 12,
         paddingVertical: 6,
         borderRadius: 8,
         borderWidth: 1,
         borderColor: Colors.brand.gold,
-        marginRight: 8,
     },
-    promoteButtonText: {
+    promoteBtnText: {
         color: Colors.brand.gold,
         fontSize: 10,
-        fontWeight: 'bold',
+        fontWeight: '900',
     },
-    adminArea: {
-        marginTop: 40,
-        alignItems: 'center',
-        marginBottom: 40,
-    },
-    outlineButton: {
-        paddingVertical: 12,
-        paddingHorizontal: 24,
-        borderRadius: 20,
-        borderWidth: 1,
-        borderColor: '#ccc',
-        borderStyle: 'dashed',
-    },
-    outlineButtonText: {
-        fontSize: 14,
-        fontWeight: '600',
-    },
-    loadingContainer: {
-        flex: 1,
+    captainBadge: {
+        width: 30,
+        height: 30,
+        borderRadius: 15,
+        backgroundColor: Colors.brand.gold,
         justifyContent: 'center',
         alignItems: 'center',
+        shadowColor: Colors.brand.gold,
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.4,
+        shadowRadius: 4,
+        elevation: 4,
     },
-    sectionHeader: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 12,
-        marginBottom: 16,
-    },
-    matchCountBadge: {
-        backgroundColor: Colors.brand.gold,
-        paddingHorizontal: 8,
-        paddingVertical: 2,
-        borderRadius: 10,
-    },
-    matchCountText: {
+    captainBadgeText: {
         color: '#000',
-        fontSize: 12,
         fontWeight: '900',
-    },
-    emptyMatches: {
-        padding: 32,
-        borderRadius: 20,
-        backgroundColor: 'rgba(255,255,255,0.05)',
-        alignItems: 'center',
-        borderWidth: 1,
-        borderColor: 'rgba(255,255,255,0.1)',
-        borderStyle: 'dashed',
-    },
-    emptyMatchesText: {
-        color: '#666',
         fontSize: 14,
     },
-    matchList: {
-        gap: 16,
-    },
-    matchCard: {
-        backgroundColor: '#1a1a1a',
-        borderRadius: 20,
-        overflow: 'hidden',
-        borderWidth: 1,
-        borderColor: 'rgba(255,255,255,0.1)',
-    },
-    matchInfo: {
-        padding: 20,
-        gap: 8,
-    },
-    sportBadge: {
-        alignSelf: 'flex-start',
-        backgroundColor: 'rgba(255,215,0,0.1)',
-        paddingHorizontal: 12,
-        paddingVertical: 4,
-        borderRadius: 8,
-        borderWidth: 1,
-        borderColor: 'rgba(255,215,0,0.3)',
-    },
-    sportText: {
-        color: Colors.brand.gold,
-        fontSize: 10,
-        fontWeight: '900',
-        textTransform: 'uppercase',
-    },
-    matchDate: {
-        color: '#fff',
-        fontSize: 18,
-        fontWeight: '900',
-        textTransform: 'capitalize',
-    },
-    matchTime: {
-        color: '#ccc',
-        fontSize: 14,
-        fontWeight: '600',
-    },
-    matchLocation: {
-        color: '#ccc',
-        fontSize: 14,
-        fontWeight: '600',
-    },
-    confirmedDisplay: {
-        marginTop: 8,
-        paddingTop: 12,
-        borderTopWidth: 1,
-        borderTopColor: 'rgba(255,255,255,0.05)',
-    },
-    confirmedText: {
-        color: Colors.brand.gold,
-        fontSize: 12,
-        fontWeight: 'bold',
-    },
-    rsvpActions: {
-        flexDirection: 'row',
-        borderTopWidth: 1,
-        borderTopColor: 'rgba(255,255,255,0.1)',
-    },
-    rsvpButton: {
-        flex: 1,
-        paddingVertical: 16,
+    emptyContainer: {
+        padding: 40,
         alignItems: 'center',
         backgroundColor: 'rgba(255,255,255,0.02)',
+        borderRadius: 24,
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.05)',
+        borderStyle: 'dashed',
     },
-    rsvpButtonActive: {
-        backgroundColor: 'rgba(0,255,0,0.1)',
+    emptyText: {
+        color: 'rgba(255,255,255,0.3)',
+        fontSize: 14,
+        fontWeight: '600',
     },
-    rsvpButtonInactive: {
-        backgroundColor: 'rgba(255,0,0,0.05)',
+    footerActions: {
+        marginTop: 40,
+        paddingHorizontal: 24,
+        gap: 12,
     },
-    rsvpButtonText: {
-        color: '#666',
-        fontSize: 13,
+    settingsBtn: {
+        paddingVertical: 16,
+        alignItems: 'center',
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.1)',
+        backgroundColor: 'rgba(255,255,255,0.02)',
+    },
+    settingsBtnText: {
+        color: 'rgba(255,255,255,0.6)',
+        fontWeight: '800',
+        fontSize: 14,
+    },
+    leaveBtn: {
+        paddingVertical: 16,
+        alignItems: 'center',
+    },
+    leaveBtnText: {
+        color: '#EF4444',
         fontWeight: '900',
+        fontSize: 14,
+        textTransform: 'uppercase',
         letterSpacing: 1,
-    },
-    rsvpButtonTextActive: {
-        color: '#4ade80',
-    },
-    rsvpButtonTextInactive: {
-        color: '#f87171',
-    },
-    viewTeamsBadge: {
-        marginTop: 12,
-        backgroundColor: Colors.brand.gold,
-        paddingVertical: 8,
-        paddingHorizontal: 16,
-        borderRadius: 12,
-        alignSelf: 'flex-start',
-    },
-    viewTeamsText: {
-        color: '#000',
-        fontWeight: '900',
-        fontSize: 12,
-        letterSpacing: 0.5,
-    },
+        opacity: 0.8,
+    }
 });

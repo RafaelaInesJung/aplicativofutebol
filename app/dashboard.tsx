@@ -14,9 +14,19 @@ type Group = {
     code: string;
 };
 
+type Notification = {
+    id: string;
+    title: string;
+    message: string;
+    created_at: string;
+    read: boolean;
+};
+
 export default function DashboardScreen() {
     const [loading, setLoading] = useState(true);
     const [groups, setGroups] = useState<Group[]>([]);
+
+    const [notifications, setNotifications] = useState<Notification[]>([]);
 
     // Fetch Data
     const fetchData = async () => {
@@ -29,7 +39,15 @@ export default function DashboardScreen() {
                 return;
             }
 
+            // 2. Get Notifications
+            const { data: notifData } = await supabase
+                .from('notifications')
+                .select('*')
+                .eq('user_id', user.id)
+                .eq('read', false)
+                .order('created_at', { ascending: false });
 
+            if (notifData) setNotifications(notifData as Notification[]);
 
             // 3. Get Groups (via group_members)
             const { data: membersData, error: membersError } = await supabase
@@ -65,6 +83,19 @@ export default function DashboardScreen() {
         }
     };
 
+    const markNotificationAsRead = async (id: string) => {
+        try {
+            const { error } = await supabase
+                .from('notifications')
+                .update({ read: true })
+                .eq('id', id);
+            if (error) throw error;
+            setNotifications(prev => prev.filter(n => n.id !== id));
+        } catch (error) {
+            console.error('Error marking as read:', error);
+        }
+    };
+
     useEffect(() => {
         fetchData();
     }, []);
@@ -86,7 +117,7 @@ export default function DashboardScreen() {
                 />
 
                 <ResponsiveContainer>
-                    <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+                    <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={Platform.OS === 'web'}>
                         <View style={styles.content}>
 
                             {/* Hero / Quick Actions */}
@@ -94,7 +125,7 @@ export default function DashboardScreen() {
                                 <Text style={[
                                     styles.heroTitle,
                                     {
-                                        color: theme === 'dark' ? '#fff' : '#000',
+                                        color: colors.text,
                                         fontSize: width < 380 ? 24 : 28
                                     }
                                 ]}>
@@ -102,20 +133,20 @@ export default function DashboardScreen() {
                                 </Text>
                                 <View style={styles.actionGrid}>
                                     <Pressable
-                                        style={[styles.actionCard, styles.createCard]}
+                                        style={[styles.actionCard, { backgroundColor: Colors.brand.gold }]}
                                         onPress={() => router.push('/team/create')}
                                     >
                                         <View style={styles.actionIconCircle}>
                                             <Text style={styles.actionIcon}>🏆</Text>
                                         </View>
                                         <View>
-                                            <Text style={styles.actionCardTitle}>CRIAR TIME</Text>
-                                            <Text style={styles.actionCardSubtitle}>Comece sua liga</Text>
+                                            <Text style={[styles.actionCardTitle, { color: '#000' }]}>CRIAR TIME</Text>
+                                            <Text style={[styles.actionCardSubtitle, { color: '#333' }]}>Lidere sua liga</Text>
                                         </View>
                                     </Pressable>
 
                                     <Pressable
-                                        style={[styles.actionCard, styles.joinCard]}
+                                        style={[styles.actionCard, { backgroundColor: '#4b0082' }]} // Deep purple
                                         onPress={() => router.push('/team/join')}
                                     >
                                         <View style={styles.actionIconCircleSecondary}>
@@ -123,11 +154,39 @@ export default function DashboardScreen() {
                                         </View>
                                         <View>
                                             <Text style={[styles.actionCardTitle, { color: '#fff' }]}>ENTRAR EM TIME</Text>
-                                            <Text style={[styles.actionCardSubtitle, { color: '#ddd' }]}>Use um código</Text>
+                                            <Text style={[styles.actionCardSubtitle, { color: 'rgba(255,255,255,0.7)' }]}>Use um código</Text>
                                         </View>
                                     </Pressable>
                                 </View>
                             </View>
+
+                            {/* Notifications Section */}
+                            {notifications.length > 0 && (
+                                <View style={styles.notifSection}>
+                                    <View style={styles.sectionHeader}>
+                                        <Text style={[styles.sectionTitle, { color: colors.text }]}>AVISOS IMPORTANTES</Text>
+                                        <View style={[styles.sectionDivider, { backgroundColor: '#ef4444' }]} />
+                                    </View>
+                                    <View style={styles.notifList}>
+                                        {notifications.map(notif => (
+                                            <Pressable
+                                                key={notif.id}
+                                                style={styles.notifCard}
+                                                onPress={() => markNotificationAsRead(notif.id)}
+                                            >
+                                                <View style={styles.notifHeader}>
+                                                    <Text style={styles.notifTitle}>⚠️ {notif.title}</Text>
+                                                    <Text style={styles.notifTime}>
+                                                        {new Date(notif.created_at).toLocaleDateString('pt-BR')}
+                                                    </Text>
+                                                </View>
+                                                <Text style={styles.notifMessage}>{notif.message}</Text>
+                                                <Text style={styles.notifDismiss}>Toque para dispensar</Text>
+                                            </Pressable>
+                                        ))}
+                                    </View>
+                                </View>
+                            )}
 
                             {/* Groups List */}
                             <View style={styles.sectionHeader}>
@@ -158,7 +217,6 @@ export default function DashboardScreen() {
                                                 <View style={styles.groupInfo}>
                                                     <Text style={styles.groupName} numberOfLines={1}>{group.name}</Text>
                                                     <View style={styles.codeContainer}>
-                                                        <Text style={styles.codeLabel}>CÓDIGO:</Text>
                                                         <Text style={styles.groupCode}>{group.code}</Text>
                                                     </View>
                                                 </View>
@@ -206,60 +264,50 @@ const styles = StyleSheet.create({
     actionGrid: {
         flexDirection: 'row',
         gap: 16,
-        flexWrap: 'wrap',
     },
     actionCard: {
         flex: 1,
-        minWidth: 140,
         borderRadius: 24,
-        padding: Platform.OS === 'web' ? 24 : 16,
+        padding: 20,
         justifyContent: 'space-between',
-        height: Platform.OS === 'web' ? 160 : 150, // Increased for mobile
+        height: 180,
+        borderWidth: 1.5,
+        borderColor: 'rgba(255,255,255,0.1)',
         shadowColor: "#000",
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.15,
-        shadowRadius: 12,
+        shadowOffset: { width: 0, height: 8 },
+        shadowOpacity: 0.25,
+        shadowRadius: 15,
         elevation: 8,
     },
-    createCard: {
-        backgroundColor: Colors.brand.gold,
-    },
-    joinCard: {
-        backgroundColor: Colors.brand.purple,
-    },
     actionIconCircle: {
-        width: 48,
-        height: 48,
-        borderRadius: 24,
+        width: 44,
+        height: 44,
+        borderRadius: 14,
         backgroundColor: 'rgba(255,255,255,0.9)',
         justifyContent: 'center',
         alignItems: 'center',
-        marginBottom: 16,
     },
     actionIconCircleSecondary: {
-        width: 48,
-        height: 48,
-        borderRadius: 24,
+        width: 44,
+        height: 44,
+        borderRadius: 14,
         backgroundColor: 'rgba(255,255,255,0.1)',
         justifyContent: 'center',
         alignItems: 'center',
-        marginBottom: 16,
         borderWidth: 1,
         borderColor: 'rgba(255,255,255,0.2)',
     },
     actionIcon: {
-        fontSize: 24,
+        fontSize: 20,
     },
     actionCardTitle: {
-        fontSize: 18,
+        fontSize: 16,
         fontWeight: '900',
-        color: '#000',
         marginBottom: 4,
         letterSpacing: 0.5,
     },
     actionCardSubtitle: {
-        fontSize: 13,
-        color: '#333',
+        fontSize: 12,
         fontWeight: '600',
     },
     // Section Header
@@ -268,41 +316,44 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         marginBottom: 24,
         gap: 16,
+        marginTop: 8,
     },
     sectionTitle: {
-        fontSize: 20,
+        fontSize: 14,
         fontWeight: '900',
-        letterSpacing: 1,
+        letterSpacing: 2,
     },
     sectionDivider: {
         flex: 1,
         height: 1,
         backgroundColor: '#ccc',
-        opacity: 0.3,
+        opacity: 0.1,
     },
     // Empty State
     emptyState: {
         alignItems: 'center',
         justifyContent: 'center',
         padding: 48,
-        borderRadius: 24,
+        borderRadius: 32,
         borderWidth: 2,
         borderStyle: 'dashed',
-        opacity: 0.8,
+        borderColor: 'rgba(255,215,0,0.2)',
     },
     emptyIcon: {
         fontSize: 48,
         marginBottom: 16,
-        opacity: 0.5,
+        opacity: 0.3,
     },
     emptyStateText: {
-        fontWeight: 'bold',
+        fontWeight: '900',
         fontSize: 18,
         marginBottom: 8,
+        letterSpacing: -0.5,
     },
     emptyStateSubtext: {
         fontSize: 14,
         textAlign: 'center',
+        opacity: 0.6,
     },
     // Group Cards
     listContainer: {
@@ -314,15 +365,14 @@ const styles = StyleSheet.create({
         gap: 20,
     },
     groupCard: {
-        backgroundColor: '#4b0082', // Fixed Purple as requested
-        borderRadius: 20,
-        marginBottom: Platform.OS === 'web' ? 0 : 16,
-        borderWidth: 1,
-        borderColor: Colors.brand.gold,
+        backgroundColor: Colors.brand.purple,
+        borderRadius: 24,
+        borderWidth: 1.5,
+        borderColor: 'rgba(255,215,0,0.1)',
         shadowColor: "#000",
-        shadowOffset: { width: 0, height: 4 },
+        shadowOffset: { width: 0, height: 6 },
         shadowOpacity: 0.2,
-        shadowRadius: 8,
+        shadowRadius: 10,
         elevation: 6,
         overflow: 'hidden',
     },
@@ -336,66 +386,107 @@ const styles = StyleSheet.create({
         padding: 20,
     },
     groupIcon: {
-        width: 60,
-        height: 60,
-        borderRadius: 20,
+        width: 56,
+        height: 56,
+        borderRadius: 18,
         backgroundColor: '#fff',
         justifyContent: 'center',
         alignItems: 'center',
         marginRight: 16,
-        shadowColor: "#000",
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.1,
-        shadowRadius: 4,
     },
     groupIconText: {
         color: Colors.brand.purple,
         fontWeight: '900',
-        fontSize: 24,
+        fontSize: 22,
     },
     groupInfo: {
         flex: 1,
     },
     groupName: {
         color: '#fff',
-        fontWeight: 'bold',
-        fontSize: 20,
+        fontWeight: '900',
+        fontSize: 18,
         marginBottom: 6,
+        letterSpacing: -0.2,
     },
     codeContainer: {
-        flexDirection: 'row',
-        alignItems: 'center',
         backgroundColor: 'rgba(0,0,0,0.2)',
         alignSelf: 'flex-start',
         paddingHorizontal: 10,
         paddingVertical: 4,
         borderRadius: 8,
     },
-    codeLabel: {
-        color: Colors.brand.gold,
-        fontSize: 10,
-        fontWeight: 'bold',
-        marginRight: 6,
-    },
     groupCode: {
-        color: '#fff',
+        color: Colors.brand.gold,
         fontSize: 12,
-        fontWeight: 'bold',
+        fontWeight: '900',
+        letterSpacing: 2,
         fontFamily: Platform.OS === 'ios' ? 'Courier' : 'monospace',
     },
     cardArrow: {
-        width: 32,
-        height: 32,
-        borderRadius: 16,
-        backgroundColor: 'rgba(255,255,255,0.1)',
+        width: 36,
+        height: 36,
+        borderRadius: 12,
+        backgroundColor: 'rgba(255,255,255,0.05)',
         justifyContent: 'center',
         alignItems: 'center',
         marginLeft: 8,
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.1)',
     },
     arrowText: {
         color: '#fff',
         fontSize: 18,
         fontWeight: 'bold',
-        marginTop: -2,
+    },
+    // Notifications
+    notifSection: {
+        marginBottom: 40,
+    },
+    notifList: {
+        gap: 12,
+    },
+    notifCard: {
+        backgroundColor: 'rgba(239, 68, 68, 0.08)',
+        borderRadius: 20,
+        padding: 20,
+        borderWidth: 1.5,
+        borderColor: 'rgba(239, 68, 68, 0.25)',
+        shadowColor: '#ef4444',
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.1,
+        shadowRadius: 8,
+    },
+    notifHeader: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        marginBottom: 10,
+    },
+    notifTitle: {
+        color: '#ef4444',
+        fontWeight: '900',
+        fontSize: 13,
+        letterSpacing: 0.5,
+    },
+    notifTime: {
+        color: '#64748b',
+        fontSize: 10,
+        fontWeight: 'bold',
+    },
+    notifMessage: {
+        color: '#fff',
+        fontSize: 14,
+        lineHeight: 20,
+        fontWeight: '500',
+        opacity: 0.9,
+    },
+    notifDismiss: {
+        color: '#64748b',
+        fontSize: 11,
+        fontWeight: 'bold',
+        fontStyle: 'italic',
+        textAlign: 'right',
+        marginTop: 12,
     },
 });

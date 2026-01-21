@@ -1,10 +1,12 @@
 import { useState } from 'react';
-import { StyleSheet, Text, View, Pressable, Image, TextInput, Alert, ActivityIndicator, ScrollView } from 'react-native';
+import { StyleSheet, Text, View, Pressable, Image, TextInput, Alert, ActivityIndicator, ScrollView, Platform } from 'react-native';
 import { router } from 'expo-router';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Colors } from '../constants/Colors';
 import { supabase } from '../lib/supabase';
 import { ResponsiveContainer } from '../components/ResponsiveContainer';
+import { AppHeader } from '../components/AppHeader';
+import { useTheme } from '../context/ThemeContext';
 
 export default function RegisterScreen() {
     const [name, setName] = useState('');
@@ -12,6 +14,7 @@ export default function RegisterScreen() {
     const [password, setPassword] = useState('');
     const [confirmPassword, setConfirmPassword] = useState('');
     const [loading, setLoading] = useState(false);
+    const { colors, theme } = useTheme();
 
     async function handleRegister() {
         console.log('Botão pressionado! Dados:', { name, email, password });
@@ -27,13 +30,12 @@ export default function RegisterScreen() {
 
         setLoading(true);
 
-        // 1. Create Auth User
         const { data: { session }, error } = await supabase.auth.signUp({
             email: email,
             password: password,
             options: {
                 data: {
-                    full_name: name, // Save name in metadata for now
+                    full_name: name,
                 }
             }
         });
@@ -46,81 +48,83 @@ export default function RegisterScreen() {
 
         if (!session) {
             Alert.alert('Sucesso', 'Verifique seu e-mail para confirmar a conta!');
-            router.back(); // Go back to login
+            router.back();
         } else {
-            // 2. We could create a Profile row here if needed, but Metadata often suffices for simple apps
-            // For now, let's just go to dashboard
+
             router.replace('/dashboard');
         }
         setLoading(false);
     }
 
     return (
-        <SafeAreaView style={styles.container}>
-            <ResponsiveContainer>
-                <ScrollView contentContainerStyle={styles.content}>
-                    <View style={styles.header}>
-                        <Pressable onPress={() => router.back()} style={styles.backButton}>
-                            <Text style={styles.backButtonText}>← Voltar</Text>
-                        </Pressable>
-                        <Text style={styles.title}>CRIAR CONTA</Text>
-                    </View>
+        <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
+            <View style={{ flex: 1 }}>
+                <AppHeader
+                    title="CRIAR CONTA"
+                    showBack={true}
+                />
+                <ResponsiveContainer>
+                    <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={Platform.OS === 'web'}>
+                        <View style={styles.form}>
+                            <View style={styles.sectionHeader}>
+                                <Text style={[styles.sectionTitle, { color: colors.text }]}>DADOS DO JOGADOR</Text>
+                                <View style={styles.sectionDivider} />
+                            </View>
+                            <Text style={styles.label}>NOME DO JOGADOR</Text>
+                            <TextInput
+                                style={styles.input}
+                                placeholder="Seu nome ou apelido"
+                                placeholderTextColor="#666"
+                                value={name}
+                                onChangeText={setName}
+                            />
 
-                    <View style={styles.form}>
-                        <Text style={styles.label}>NOME DO JOGADOR</Text>
-                        <TextInput
-                            style={styles.input}
-                            placeholder="Seu nome ou apelido"
-                            placeholderTextColor="#666"
-                            value={name}
-                            onChangeText={setName}
-                        />
+                            <Text style={styles.label}>E-MAIL</Text>
+                            <TextInput
+                                style={styles.input}
+                                placeholder="seu@email.com"
+                                placeholderTextColor="#666"
+                                value={email}
+                                onChangeText={setEmail}
+                                autoCapitalize="none"
+                                keyboardType="email-address"
+                            />
 
-                        <Text style={styles.label}>E-MAIL</Text>
-                        <TextInput
-                            style={styles.input}
-                            placeholder="seu@email.com"
-                            placeholderTextColor="#666"
-                            value={email}
-                            onChangeText={setEmail}
-                            autoCapitalize="none"
-                            keyboardType="email-address"
-                        />
+                            <Text style={styles.label}>SENHA</Text>
+                            <TextInput
+                                style={styles.input}
+                                placeholder="••••••••"
+                                placeholderTextColor="#666"
+                                secureTextEntry
+                                value={password}
+                                onChangeText={setPassword}
+                            />
 
-                        <Text style={styles.label}>SENHA</Text>
-                        <TextInput
-                            style={styles.input}
-                            placeholder="••••••••"
-                            placeholderTextColor="#666"
-                            secureTextEntry
-                            value={password}
-                            onChangeText={setPassword}
-                        />
+                            <Text style={styles.label}>CONFIRMAR SENHA</Text>
+                            <TextInput
+                                style={styles.input}
+                                placeholder="••••••••"
+                                placeholderTextColor="#666"
+                                secureTextEntry
+                                value={confirmPassword}
+                                onChangeText={setConfirmPassword}
+                            />
 
-                        <Text style={styles.label}>CONFIRMAR SENHA</Text>
-                        <TextInput
-                            style={styles.input}
-                            placeholder="••••••••"
-                            placeholderTextColor="#666"
-                            secureTextEntry
-                            value={confirmPassword}
-                            onChangeText={setConfirmPassword}
-                        />
-
-                        <Pressable
-                            style={styles.button}
-                            onPress={handleRegister}
-                            disabled={loading}
-                        >
-                            {loading ? (
-                                <ActivityIndicator color="#000" />
-                            ) : (
-                                <Text style={styles.buttonText}>FINALIZAR CADASTRO</Text>
-                            )}
-                        </Pressable>
-                    </View>
-                </ScrollView>
-            </ResponsiveContainer>
+                            <Pressable
+                                style={styles.button}
+                                onPress={handleRegister}
+                                disabled={loading}
+                            >
+                                {loading ? (
+                                    <ActivityIndicator color="#000" />
+                                ) : (
+                                    <Text style={[styles.buttonText, { color: '#000' }]}>FINALIZAR CADASTRO</Text>
+                                )}
+                            </Pressable>
+                        </View>
+                    </ScrollView>
+                </ResponsiveContainer>
+            </View>
         </SafeAreaView>
     );
 }
@@ -128,68 +132,76 @@ export default function RegisterScreen() {
 const styles = StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: '#05100a',
     },
     content: {
-        padding: 32,
-        justifyContent: 'center',
+        padding: Platform.OS === 'web' ? 40 : 20,
+        paddingTop: 32,
+        maxWidth: 600,
+        width: '100%',
+        alignSelf: 'center',
     },
-    header: {
-        marginBottom: 32,
+    sectionHeader: {
+        flexDirection: 'row',
         alignItems: 'center',
+        marginBottom: 24,
+        gap: 16,
     },
-    backButton: {
-        marginBottom: 16,
-    },
-    backButtonText: {
-        color: Colors.brand.gold,
-        fontSize: 14,
-        fontWeight: 'bold',
-    },
-    title: {
-        fontSize: 32,
+    sectionTitle: {
+        fontSize: 18,
         fontWeight: '900',
-        color: '#ffffff',
-        letterSpacing: -1,
-        textAlign: 'center',
+        letterSpacing: 1,
+    },
+    sectionDivider: {
+        flex: 1,
+        height: 1,
+        backgroundColor: '#ccc',
+        opacity: 0.1,
     },
     form: {
-        width: '100%',
-        maxWidth: 500,
         backgroundColor: Colors.brand.purple,
-        padding: 24,
-        borderRadius: 16,
-        borderWidth: 1,
-        borderColor: Colors.brand.gold,
-        alignSelf: 'center',
+        padding: Platform.OS === 'web' ? 32 : 24,
+        borderRadius: 24,
+        borderWidth: 1.5,
+        borderColor: 'rgba(255,215,0,0.15)',
+        shadowColor: "#000",
+        shadowOffset: { width: 0, height: 10 },
+        shadowOpacity: 0.4,
+        shadowRadius: 20,
+        elevation: 10,
     },
     label: {
         color: Colors.brand.gold,
-        fontSize: 12,
-        fontWeight: 'bold',
+        fontSize: 11,
+        fontWeight: '900',
         marginBottom: 8,
-        letterSpacing: 1,
-        marginTop: 12, // More space between fields
+        letterSpacing: 1.5,
+        marginTop: 20,
     },
     input: {
-        backgroundColor: 'rgba(0,0,0,0.3)',
+        backgroundColor: 'rgba(0,0,0,0.25)',
         color: '#fff',
         padding: 16,
-        borderRadius: 8,
+        borderRadius: 14,
         fontSize: 16,
         borderWidth: 1,
-        borderColor: 'rgba(255,215,0,0.2)',
+        borderColor: 'rgba(255,255,255,0.08)',
     },
     button: {
         backgroundColor: Colors.brand.gold,
-        padding: 16,
-        borderRadius: 8,
+        paddingVertical: 18,
+        borderRadius: 16,
         alignItems: 'center',
-        marginTop: 32,
+        marginTop: 40,
+        shadowColor: Colors.brand.gold,
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.3,
+        shadowRadius: 10,
+        elevation: 6,
     },
     buttonText: {
-        fontWeight: 'bold',
+        fontWeight: '900',
         fontSize: 16,
         color: '#000',
+        letterSpacing: 1,
     },
 });

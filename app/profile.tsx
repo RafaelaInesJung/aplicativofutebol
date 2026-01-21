@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { StyleSheet, Text, View, Image, ScrollView, Pressable, ActivityIndicator, Alert, useWindowDimensions } from 'react-native';
+import { StyleSheet, Text, View, Image, ScrollView, Pressable, ActivityIndicator, Alert, useWindowDimensions, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Colors } from '../constants/Colors';
 import { router } from 'expo-router';
@@ -261,30 +261,32 @@ export default function ProfileScreen() {
                     showLogout={true}
                 />
                 <ResponsiveContainer>
-                    <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+                    <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={Platform.OS === 'web'}>
 
                         {/* Profile Summary Hero */}
                         <View style={styles.heroSection}>
                             <View style={styles.avatarContainer}>
                                 <Pressable onPress={pickImage} disabled={uploading}>
-                                    {dbProfile?.avatar_url ? (
-                                        <Image
-                                            source={{ uri: dbProfile.avatar_url }}
-                                            style={styles.avatar}
-                                            resizeMode="cover"
-                                        />
-                                    ) : (
-                                        <View style={[styles.avatar, { justifyContent: 'center', alignItems: 'center', backgroundColor: '#333' }]}>
-                                            <Text style={{ fontSize: 40 }}>👤</Text>
+                                    <View style={styles.avatarOutline}>
+                                        {dbProfile?.avatar_url ? (
+                                            <Image
+                                                source={{ uri: dbProfile.avatar_url }}
+                                                style={styles.avatar}
+                                                resizeMode="cover"
+                                            />
+                                        ) : (
+                                            <View style={[styles.avatar, { justifyContent: 'center', alignItems: 'center', backgroundColor: '#222' }]}>
+                                                <Text style={{ fontSize: 40 }}>👤</Text>
+                                            </View>
+                                        )}
+                                        {uploading && (
+                                            <View style={styles.avatarOverlay}>
+                                                <ActivityIndicator color={Colors.brand.gold} />
+                                            </View>
+                                        )}
+                                        <View style={styles.editIconBadge}>
+                                            <Text style={styles.editIconText}>📷</Text>
                                         </View>
-                                    )}
-                                    {uploading && (
-                                        <View style={styles.avatarOverlay}>
-                                            <ActivityIndicator color={Colors.brand.gold} />
-                                        </View>
-                                    )}
-                                    <View style={styles.editIconBadge}>
-                                        <Text style={styles.editIconText}>📷</Text>
                                     </View>
                                 </Pressable>
 
@@ -297,13 +299,16 @@ export default function ProfileScreen() {
                                     styles.playerName,
                                     {
                                         color: colors.text,
-                                        fontSize: width < 380 ? 22 : 28
+                                        fontSize: width < 380 ? 24 : 32
                                     }
                                 ]}>
                                     {dbProfile?.full_name || 'Jogador'}
                                 </Text>
-                                <View style={styles.tagContainer}>
-                                    <Text style={styles.playerTag}>Atacante</Text>
+                                <View style={styles.tagRow}>
+                                    <View style={styles.tagContainer}>
+                                        <Text style={styles.playerTag}>ATACANTE</Text>
+                                    </View>
+                                    <Text style={[styles.memberSince, { color: colors.subText }]}>Nível {dbProfile?.level || 1}</Text>
                                 </View>
                             </View>
                         </View>
@@ -319,11 +324,7 @@ export default function ProfileScreen() {
                                 </View>
                             </View>
 
-                            <Text style={styles.instructions}>
-                                {pointsAvailable > 0
-                                    ? 'Personalize seu estilo de jogo.'
-                                    : 'Você usou todos os seus pontos!'}
-                            </Text>
+                            <View style={styles.divider} />
 
                             <View style={styles.statsGrid}>
                                 <StatControl
@@ -429,13 +430,18 @@ function StatControl({ label, code, value, color, onPlus, onMinus, canPlus, canM
 
             <View style={styles.controlsArea}>
                 <Pressable onPress={onMinus} disabled={!canMinus} style={[styles.roundBtn, !canMinus && styles.disabledBtn]}>
-                    <Text style={styles.btnText}>-</Text>
+                    <Text style={[styles.btnText, !canMinus && { color: 'rgba(255,255,255,0.2)' }]}>−</Text>
                 </Pressable>
 
-                <Text style={[styles.statValueBig, { color: color }]}>{value}</Text>
+                <View style={styles.valueContainer}>
+                    <Text style={[styles.statValueBig, { color: color }]}>{value}</Text>
+                    <View style={[styles.valueProgressBar, { backgroundColor: 'rgba(255,255,255,0.05)' }]}>
+                        <View style={[styles.valueProgressFill, { width: `${(value / 99) * 100}%`, backgroundColor: color }]} />
+                    </View>
+                </View>
 
                 <Pressable onPress={onPlus} disabled={!canPlus} style={[styles.roundBtn, !canPlus && styles.disabledBtn]}>
-                    <Text style={styles.btnText}>+</Text>
+                    <Text style={[styles.btnText, !canPlus && { color: 'rgba(255,255,255,0.2)' }]}>+</Text>
                 </Pressable>
             </View>
         </View>
@@ -447,228 +453,281 @@ const styles = StyleSheet.create({
         flex: 1,
     },
     content: {
-        padding: useWindowDimensions().width > 800 ? 40 : 20,
+        padding: Platform.OS === 'web' ? 40 : 20,
         paddingTop: 32,
-        maxWidth: 1100,
+        paddingBottom: 80,
+        maxWidth: 800,
         width: '100%',
         alignSelf: 'center',
     },
     heroSection: {
         flexDirection: 'row',
         alignItems: 'center',
-        marginBottom: 32,
+        marginBottom: 40,
+        gap: 24,
     },
     avatarContainer: {
-        marginRight: 20,
+        position: 'relative',
+    },
+    avatarOutline: {
+        padding: 4,
+        borderRadius: 60,
+        borderWidth: 2,
+        borderColor: 'rgba(255,215,0,0.3)',
     },
     avatar: {
-        width: 100,
-        height: 100,
-        borderRadius: 50,
+        width: 110,
+        height: 110,
+        borderRadius: 55,
         borderWidth: 3,
         borderColor: Colors.brand.gold,
         backgroundColor: '#000',
     },
     levelBadge: {
         position: 'absolute',
-        bottom: 0,
-        right: 0,
+        bottom: -5,
+        right: -5,
         backgroundColor: Colors.brand.gold,
-        width: 36,
-        height: 36,
-        borderRadius: 18,
+        width: 40,
+        height: 40,
+        borderRadius: 20,
         justifyContent: 'center',
         alignItems: 'center',
-        borderWidth: 2,
-        borderColor: '#fff',
+        borderWidth: 3,
+        borderColor: Colors.brand.purple,
         shadowColor: "#000",
-        shadowOffset: { width: 0, height: 2 },
+        shadowOffset: { width: 0, height: 4 },
         shadowOpacity: 0.3,
-        shadowRadius: 3,
-        elevation: 5,
+        shadowRadius: 5,
+        elevation: 6,
     },
     levelText: {
         color: '#000',
         fontWeight: '900',
-        fontSize: 14,
+        fontSize: 16,
     },
     heroInfo: {
         flex: 1,
     },
     playerName: {
-        fontSize: 28,
         fontWeight: '900',
-        marginBottom: 8,
+        marginBottom: 10,
+        letterSpacing: -1,
+    },
+    tagRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 12,
     },
     tagContainer: {
-        backgroundColor: 'rgba(255,215,0,0.2)',
+        backgroundColor: 'rgba(255,215,0,0.15)',
         paddingHorizontal: 12,
-        paddingVertical: 4,
-        borderRadius: 12,
-        alignSelf: 'flex-start',
+        paddingVertical: 5,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: 'rgba(255,215,0,0.2)',
     },
     playerTag: {
         color: Colors.brand.gold,
-        fontWeight: 'bold',
-        fontSize: 12,
+        fontWeight: '900',
+        fontSize: 11,
+        letterSpacing: 1,
+    },
+    memberSince: {
+        fontSize: 13,
+        fontWeight: '700',
+        opacity: 0.6,
     },
     card: {
         backgroundColor: Colors.brand.purple,
         borderRadius: 24,
-        padding: 24,
-        borderWidth: 1,
-        borderColor: Colors.brand.gold,
+        padding: Platform.OS === 'web' ? 32 : 24,
+        borderWidth: 1.5,
+        borderColor: 'rgba(255,215,0,0.15)',
         shadowColor: "#000",
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.2,
-        shadowRadius: 8,
-        elevation: 6,
-        marginBottom: 24,
+        shadowOffset: { width: 0, height: 12 },
+        shadowOpacity: 0.4,
+        shadowRadius: 24,
+        elevation: 10,
+        marginBottom: 32,
     },
     cardHeader: {
         flexDirection: 'row',
         justifyContent: 'space-between',
         alignItems: 'center',
-        marginBottom: 8,
+        marginBottom: 20,
     },
     cardTitle: {
-        fontSize: 18,
+        fontSize: 16,
         fontWeight: '900',
         color: '#fff',
-        letterSpacing: 1,
+        letterSpacing: 2,
+    },
+    divider: {
+        height: 1,
+        backgroundColor: 'rgba(255,255,255,0.08)',
+        marginBottom: 24,
     },
     pointsBadge: {
         backgroundColor: Colors.brand.gold,
-        paddingHorizontal: 12,
-        paddingVertical: 6,
-        borderRadius: 20,
+        paddingHorizontal: 16,
+        paddingVertical: 8,
+        borderRadius: 12,
+        shadowColor: Colors.brand.gold,
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.3,
+        shadowRadius: 4,
     },
     pointsBadgeZero: {
         backgroundColor: 'rgba(255,255,255,0.1)',
+        shadowOpacity: 0,
     },
     pointsAvailable: {
-        fontSize: 14,
-        fontWeight: 'bold',
+        fontSize: 13,
+        fontWeight: '900',
         color: '#000',
+        letterSpacing: 1,
     },
     pointsTextZero: {
         color: '#aaa',
     },
-    instructions: {
-        color: '#ccc',
-        fontSize: 12,
-        marginBottom: 24,
-        fontStyle: 'italic',
-    },
     statsGrid: {
-        gap: 16,
+        gap: 14,
     },
     statRow: {
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
         backgroundColor: 'rgba(0,0,0,0.2)',
-        padding: 12,
-        borderRadius: 16,
+        padding: 14,
+        borderRadius: 18,
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.05)',
     },
     statLabelArea: {
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 12,
+        gap: 14,
+        width: 100,
     },
     statCodeBadge: {
-        width: 40,
+        width: 42,
         height: 24,
-        borderRadius: 8,
+        borderRadius: 6,
         justifyContent: 'center',
         alignItems: 'center',
     },
     statCode: {
         color: '#fff',
-        fontWeight: 'bold',
+        fontWeight: '900',
         fontSize: 10,
     },
     statName: {
         color: '#fff',
-        fontWeight: 'bold',
+        fontWeight: '800',
         fontSize: 14,
     },
     controlsArea: {
+        flex: 1,
         flexDirection: 'row',
         alignItems: 'center',
-        gap: 16,
+        gap: 12,
+        justifyContent: 'flex-end',
     },
-    roundBtn: {
-        width: 32,
-        height: 32,
-        borderRadius: 16,
-        backgroundColor: '#fff',
-        justifyContent: 'center',
+    valueContainer: {
+        flex: 1,
+        maxWidth: 120,
         alignItems: 'center',
     },
-    disabledBtn: {
+    valueProgressBar: {
+        height: 4,
+        width: '100%',
+        borderRadius: 2,
+        marginTop: 6,
+        overflow: 'hidden',
+    },
+    valueProgressFill: {
+        height: '100%',
+        borderRadius: 2,
+    },
+    roundBtn: {
+        width: 36,
+        height: 36,
+        borderRadius: 18,
         backgroundColor: 'rgba(255,255,255,0.1)',
+        justifyContent: 'center',
+        alignItems: 'center',
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.1)',
+    },
+    disabledBtn: {
+        backgroundColor: 'rgba(255,255,255,0.02)',
+        borderColor: 'rgba(255,254,255,0.05)',
     },
     btnText: {
         fontWeight: '900',
-        fontSize: 18,
-        color: '#000',
+        fontSize: 20,
+        color: '#fff',
         marginTop: -2,
     },
     statValueBig: {
-        fontSize: 20,
+        fontSize: 22,
         fontWeight: '900',
-        width: 30,
         textAlign: 'center',
+        letterSpacing: -1,
     },
     saveButton: {
         backgroundColor: Colors.brand.gold,
-        padding: 20,
-        borderRadius: 16,
+        paddingVertical: 20,
+        borderRadius: 20,
         alignItems: 'center',
-        marginBottom: 40,
+        marginBottom: 32,
         shadowColor: Colors.brand.gold,
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.3,
-        shadowRadius: 5,
-        elevation: 6,
+        shadowOffset: { width: 0, height: 6 },
+        shadowOpacity: 0.4,
+        shadowRadius: 10,
+        elevation: 8,
     },
     saveButtonText: {
         color: '#000',
         fontWeight: '900',
         fontSize: 18,
-        letterSpacing: 1,
+        letterSpacing: 2,
     },
     avatarOverlay: {
         ...StyleSheet.absoluteFillObject,
-        backgroundColor: 'rgba(0,0,0,0.5)',
+        backgroundColor: 'rgba(0,0,0,0.6)',
         justifyContent: 'center',
         alignItems: 'center',
-        borderRadius: 50,
+        borderRadius: 55,
     },
     editIconBadge: {
         position: 'absolute',
-        top: 0,
-        right: 0,
-        backgroundColor: 'rgba(0,0,0,0.6)',
-        width: 24,
-        height: 24,
-        borderRadius: 12,
+        top: 2,
+        right: 2,
+        backgroundColor: 'rgba(0,0,0,0.7)',
+        width: 28,
+        height: 28,
+        borderRadius: 14,
         justifyContent: 'center',
         alignItems: 'center',
+        borderWidth: 1,
+        borderColor: 'rgba(255,255,255,0.2)',
     },
     editIconText: {
         fontSize: 14,
     },
     deleteButton: {
-        padding: 16,
+        padding: 20,
         alignItems: 'center',
-        marginTop: 20,
         marginBottom: 40,
     },
     deleteButtonText: {
-        color: '#ff3b30',
-        fontWeight: 'bold',
+        color: '#ef4444',
+        fontWeight: '900',
         fontSize: 14,
+        letterSpacing: 1,
+        textTransform: 'uppercase',
+        opacity: 0.8,
     }
 });

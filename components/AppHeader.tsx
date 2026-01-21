@@ -21,13 +21,11 @@ export function AppHeader({ title, showBack, showLogout, userName: propUserName,
     const [loading, setLoading] = useState(false);
 
     useEffect(() => {
-        // If data is provided via props, use it
         if (propUserName) {
             setUserData({ full_name: propUserName, avatar_url: propAvatarUrl || null });
             return;
         }
 
-        // Otherwise fetch globally
         async function fetchProfile() {
             setLoading(true);
             try {
@@ -69,7 +67,6 @@ export function AppHeader({ title, showBack, showLogout, userName: propUserName,
                             <Text style={styles.iconText}>←</Text>
                         </Pressable>
                     )}
-                    {/* Logo or Title */}
                     <View style={styles.logoContainer}>
                         {!showBack && <Text style={styles.logoText}>ROOL<Text style={styles.logoHighlight}>PLAY</Text></Text>}
                         {title && <Text style={styles.pageTitle}>{showBack || isWeb ? "" : "|"} {title}</Text>}
@@ -112,7 +109,7 @@ export function AppHeader({ title, showBack, showLogout, userName: propUserName,
 const styles = StyleSheet.create({
     container: {
         padding: 16,
-        paddingTop: Platform.OS === 'ios' ? 45 : 30, // Reduced mobile height
+        paddingTop: Platform.OS === 'ios' ? 45 : 30,
         backgroundColor: Colors.brand.purple,
         flexDirection: 'row',
         justifyContent: 'space-between',

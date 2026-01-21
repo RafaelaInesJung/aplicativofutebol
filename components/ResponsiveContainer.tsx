@@ -1,5 +1,4 @@
 import { View, StyleSheet, Platform, ViewStyle } from 'react-native';
-import { Colors } from '../constants/Colors';
 
 type Props = {
     children: React.ReactNode;

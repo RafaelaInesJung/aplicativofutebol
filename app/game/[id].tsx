@@ -30,6 +30,8 @@ export default function GameLobbyScreen() {
     const [players, setPlayers] = useState<Player[]>([]);
     const [matchSport, setMatchSport] = useState<string | null>(null);
     const [matchDetails, setMatchDetails] = useState<{ location: string, scheduled_at: string, group_id: string } | null>(null);
+    const [matchStatus, setMatchStatus] = useState<string>('open');
+    const [isPast, setIsPast] = useState(false);
     const { theme, colors } = useTheme();
     const isWeb = Platform.OS === 'web';
     const { width } = useWindowDimensions();
@@ -68,18 +70,21 @@ export default function GameLobbyScreen() {
                         pace, shooting, passing, dribbling, defending, physical
                     )
                 `)
-                .eq('match_id', id);
+                .eq('match_id', id)
+                .eq('status', 'confirmed');
 
             if (error) throw error;
 
             const { data: matchData, error: matchError } = await supabase
                 .from('matches')
-                .select('sport, location, scheduled_at, group_id')
+                .select('sport, location, scheduled_at, group_id, status')
                 .eq('id', id)
                 .single();
 
             if (!matchError && matchData) {
                 setMatchSport(matchData.sport);
+                setMatchStatus(matchData.status);
+                setIsPast(new Date(matchData.scheduled_at) < new Date());
                 setMatchDetails({
                     location: matchData.location,
                     scheduled_at: matchData.scheduled_at,
@@ -94,7 +99,7 @@ export default function GameLobbyScreen() {
                         .eq('user_id', user.id)
                         .single();
 
-                    if (memberData && (memberData.role === 'owner' || memberData.role === 'admin')) {
+                    if (memberData && (memberData.role === 'owner' || memberData.role === 'admin' || memberData.role === 'captain')) {
                         setIsAdmin(true);
                     }
                 }
@@ -207,7 +212,7 @@ export default function GameLobbyScreen() {
         });
 
         setPlayers(finalPlayers);
-        saveTeams(finalPlayers);
+        // saveTeams(finalPlayers); // Removed: Save only on Start Match
     };
 
     const movePlayer = (userId: string, targetTeam: 'A' | 'B' | null) => {
@@ -219,7 +224,7 @@ export default function GameLobbyScreen() {
             return p;
         });
         setPlayers(newPlayers);
-        updatePlayerTeamDb(userId, targetTeam, false);
+        // updatePlayerTeamDb(userId, targetTeam, false); // Removed: Save only on Start Match
     };
 
     const updatePlayerTeamDb = async (userId: string, team: string | null, isSubstitute: boolean) => {
@@ -231,16 +236,19 @@ export default function GameLobbyScreen() {
         if (error) console.error('Error updating player team:', error);
     };
 
-    const saveTeams = async (currentPlayers: Player[]) => {
+    const saveTeams = async (currentPlayers: Player[], matchId: string) => {
         setLoading(true);
         try {
             await Promise.all(currentPlayers.map(p =>
                 supabase
                     .from('match_players')
                     .update({ team: p.team, is_substitute: p.is_substitute })
-                    .eq('match_id', id)
+                    .eq('match_id', matchId)
                     .eq('user_id', p.user_id)
             ));
+        } catch (err) {
+            console.error('Error saving teams:', err);
+            throw err;
         } finally {
             setLoading(false);
         }
@@ -252,8 +260,140 @@ export default function GameLobbyScreen() {
         return Math.round(sum / team.length);
     };
 
+    const handleDeleteMatch = async () => {
+        const confirmDelete = () => {
+            const msg = 'Tem certeza que deseja EXCLUIR esta partida? Todos os jogadores confirmados serão avisados.';
+            if (Platform.OS === 'web') return window.confirm(msg);
+            return new Promise((resolve) => {
+                Alert.alert('Excluir Partida', msg, [
+                    { text: 'Cancelar', style: 'cancel', onPress: () => resolve(false) },
+                    { text: 'EXCLUIR', style: 'destructive', onPress: () => resolve(true) }
+                ]);
+            });
+        };
+
+        if (!(await confirmDelete())) return;
+
+        setLoading(true);
+        try {
+            // 1. Get all participants to notify them
+            const participantsToNotify = players.filter(p => p.user_id !== (currentUser?.id || ''));
+
+            // 2. Delete players and match (Supabase handles players if cascade is on, but we'll do it manually to be safe)
+            const { error: playersError } = await supabase
+                .from('match_players')
+                .delete()
+                .eq('match_id', id);
+
+            if (playersError) throw playersError;
+
+            const { error: matchError } = await supabase
+                .from('matches')
+                .delete()
+                .eq('id', id);
+
+            if (matchError) throw matchError;
+
+            // 3. Send notifications to all participants
+            if (participantsToNotify.length > 0) {
+                const notifications = participantsToNotify.map(p => ({
+                    user_id: p.user_id,
+                    title: 'Partida Cancelada',
+                    message: `A partida programada para ${matchDetails?.location || 'Arena'} em ${new Date(matchDetails?.scheduled_at || '').toLocaleDateString('pt-BR')} foi excluída pelo capitão.`
+                }));
+
+                const { error: notifError } = await supabase
+                    .from('notifications')
+                    .insert(notifications);
+
+                if (notifError) console.error('Error sending notifications:', notifError);
+            }
+
+            Alert.alert('Sucesso', 'Partida excluída e jogadores notificados.');
+            if (router.canGoBack()) router.back();
+            else router.replace('/dashboard');
+
+        } catch (error: any) {
+            Alert.alert('Erro', 'Não foi possível excluir a partida: ' + error.message);
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    const [currentUser, setCurrentUser] = useState<any>(null);
+    useEffect(() => {
+        supabase.auth.getUser().then(({ data }) => setCurrentUser(data.user));
+    }, []);
+
     const handleStartMatch = async () => {
-        Alert.alert('Sucesso', 'Partida iniciada no sistema!');
+        // Validate if teams are generated (simple check: are there players in Team A or B?)
+        const totalAssigned = players.filter(p => p.team).length;
+        if (totalAssigned === 0) {
+            Alert.alert('Times Vazios', 'Por favor, gere os times ou mova jogadores antes de iniciar.');
+            return;
+        }
+
+        const confirmStart = () => {
+            if (Platform.OS === 'web') return window.confirm("Deseja oficializar os times e INICIAR a partida?");
+            return new Promise(resolve => {
+                Alert.alert('Iniciar Partida', 'Isso irá salvar os times e marcar a partida como iniciada. Deseja continuar?', [
+                    { text: 'Cancelar', style: 'cancel', onPress: () => resolve(false) },
+                    { text: 'INICIAR', onPress: () => resolve(true) }
+                ]);
+            });
+        };
+
+        if (!(await confirmStart())) return;
+
+        const matchId = Array.isArray(id) ? id[0] : id;
+
+        setLoading(true);
+        try {
+            // 1. Save all Teams (Bulk Update)
+            await saveTeams(players, matchId);
+
+            // 2. Update Match Status
+            const { error } = await supabase
+                .from('matches')
+                .update({ status: 'finished' })
+                .eq('id', matchId);
+
+            if (error) throw error;
+
+            Alert.alert('Partida Iniciada!', 'Os times foram salvos com sucesso.');
+
+            // Navigate back to Team Screen
+            if (matchDetails?.group_id) {
+                router.replace(`/team/${matchDetails.group_id}`);
+            } else {
+                router.replace('/dashboard');
+            }
+        } catch (error: any) {
+            console.error('Start match error:', error);
+            Alert.alert('Erro', 'Falha ao iniciar partida: ' + error.message);
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    const handleAddBots = async () => {
+        setLoading(true);
+        try {
+            const { error } = await supabase.rpc('seed_dummy_players', {
+                target_match_id: id,
+                target_group_id: matchDetails?.group_id,
+                quantity: 25
+            });
+
+            if (error) throw error;
+
+            Alert.alert('Sucesso', '25 Bots adicionados! Recarregando...');
+            fetchMatchData();
+        } catch (error: any) {
+            Alert.alert('Erro', error.message);
+        } finally {
+            setLoading(false);
+        }
     };
 
     if (loading) {
@@ -274,7 +414,7 @@ export default function GameLobbyScreen() {
                 />
 
                 <ResponsiveContainer>
-                    <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+                    <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={Platform.OS === 'web'}>
 
                         {/* Premium Glass Header */}
                         <View style={styles.glassHeader}>
@@ -284,10 +424,15 @@ export default function GameLobbyScreen() {
                                     <View style={styles.sportBadge}>
                                         <Text style={styles.sportBadgeText}>{matchSport?.toUpperCase() || 'LOBBY'}</Text>
                                     </View>
-                                    {isAdmin && (
-                                        <Pressable style={styles.premiumAiButton} onPress={handleGenerateTeams}>
-                                            <Text style={styles.premiumAiButtonText}>🤖 IA GEAR</Text>
-                                        </Pressable>
+                                    {isAdmin && !isPast && (
+                                        <View style={{ gap: 8, flexDirection: 'row' }}>
+                                            <Pressable style={[styles.premiumAiButton, { backgroundColor: '#22c55e' }]} onPress={handleAddBots}>
+                                                <Text style={styles.premiumAiButtonText}>🧪 +BOTS</Text>
+                                            </Pressable>
+                                            <Pressable style={styles.premiumAiButton} onPress={handleGenerateTeams}>
+                                                <Text style={styles.premiumAiButtonText}>🤖 IA GEAR</Text>
+                                            </Pressable>
+                                        </View>
                                     )}
                                 </View>
 
@@ -361,14 +506,34 @@ export default function GameLobbyScreen() {
                                     </View>
                                 </View>
                                 <View style={styles.teamPlayerList}>
-                                    {teamA.map(p => (
+                                    {teamA.filter(p => !p.is_substitute).map(p => (
                                         <ModernPlayerCard
                                             key={p.user_id}
                                             player={p}
                                             accentColor={Colors.brand.gold}
-                                            onMove={() => movePlayer(p.user_id, 'B')}
-                                            onRemove={() => movePlayer(p.user_id, null)}
-                                            isAdmin={isAdmin}
+                                            onMove={() => !isPast && movePlayer(p.user_id, 'B')}
+                                            onRemove={() => !isPast && movePlayer(p.user_id, null)}
+                                            isAdmin={isAdmin && !isPast}
+                                        />
+                                    ))}
+
+                                    {teamA.some(p => p.is_substitute) && (
+                                        <View style={styles.reservesHeader}>
+                                            <View style={styles.reservesLine} />
+                                            <Text style={styles.reservesTitle}>RESERVAS</Text>
+                                            <View style={styles.reservesLine} />
+                                        </View>
+                                    )}
+
+                                    {teamA.filter(p => p.is_substitute).map(p => (
+                                        <ModernPlayerCard
+                                            key={p.user_id}
+                                            player={p}
+                                            accentColor={Colors.brand.gold}
+                                            onMove={() => !isPast && movePlayer(p.user_id, 'B')}
+                                            onRemove={() => !isPast && movePlayer(p.user_id, null)}
+                                            isAdmin={isAdmin && !isPast}
+                                            isReserve={true}
                                         />
                                     ))}
                                     {teamA.length === 0 && <Text style={styles.emptyTeamMsg}>Escalando...</Text>}
@@ -388,14 +553,34 @@ export default function GameLobbyScreen() {
                                     </View>
                                 </View>
                                 <View style={styles.teamPlayerList}>
-                                    {teamB.map(p => (
+                                    {teamB.filter(p => !p.is_substitute).map(p => (
                                         <ModernPlayerCard
                                             key={p.user_id}
                                             player={p}
                                             accentColor={Colors.brand.purple}
-                                            onMove={() => movePlayer(p.user_id, 'A')}
-                                            onRemove={() => movePlayer(p.user_id, null)}
-                                            isAdmin={isAdmin}
+                                            onMove={() => !isPast && movePlayer(p.user_id, 'A')}
+                                            onRemove={() => !isPast && movePlayer(p.user_id, null)}
+                                            isAdmin={isAdmin && !isPast}
+                                        />
+                                    ))}
+
+                                    {teamB.some(p => p.is_substitute) && (
+                                        <View style={styles.reservesHeader}>
+                                            <View style={styles.reservesLine} />
+                                            <Text style={styles.reservesTitle}>RESERVAS</Text>
+                                            <View style={styles.reservesLine} />
+                                        </View>
+                                    )}
+
+                                    {teamB.filter(p => p.is_substitute).map(p => (
+                                        <ModernPlayerCard
+                                            key={p.user_id}
+                                            player={p}
+                                            accentColor={Colors.brand.purple}
+                                            onMove={() => !isPast && movePlayer(p.user_id, 'A')}
+                                            onRemove={() => !isPast && movePlayer(p.user_id, null)}
+                                            isAdmin={isAdmin && !isPast}
+                                            isReserve={true}
                                         />
                                     ))}
                                     {teamB.length === 0 && <Text style={styles.emptyTeamMsg}>Escalando...</Text>}
@@ -406,11 +591,21 @@ export default function GameLobbyScreen() {
 
                     </ScrollView>
 
-                    {isAdmin && (
+                    {isAdmin && !isPast && (
                         <View style={styles.modernFooter}>
-                            <Pressable style={styles.premiumStartButton} onPress={handleStartMatch}>
-                                <Text style={styles.premiumStartButtonText}>INICIAR PARTIDA</Text>
-                            </Pressable>
+                            <View style={styles.footerButtonRow}>
+                                <Pressable
+                                    style={[styles.smallActionBtn, { borderColor: '#ef4444' }]}
+                                    onPress={handleDeleteMatch}
+                                >
+                                    <Text style={[styles.smallActionBtnText, { color: '#ef4444' }]}>EXCLUIR</Text>
+                                </Pressable>
+                                <Pressable style={styles.primaryActionBtn} onPress={handleStartMatch}>
+                                    <Text style={styles.primaryActionBtnText}>
+                                        {matchStatus === 'finished' ? 'ATUALIZAR TIMES' : 'INICIAR PARTIDA'}
+                                    </Text>
+                                </Pressable>
+                            </View>
                         </View>
                     )}
                 </ResponsiveContainer>
@@ -419,9 +614,9 @@ export default function GameLobbyScreen() {
     );
 }
 
-function ModernPlayerCard({ player, accentColor, onMove, onRemove, isAdmin }: any) {
+function ModernPlayerCard({ player, accentColor, onMove, onRemove, isAdmin, isReserve }: any) {
     return (
-        <View style={styles.modernCard}>
+        <View style={[styles.modernCard, isReserve && { opacity: 0.7, transform: [{ scale: 0.98 }] }]}>
             <View style={[styles.cardAccent, { backgroundColor: accentColor }]} />
             <View style={styles.cardContent}>
                 <View style={styles.cardLeft}>
@@ -748,26 +943,70 @@ const styles = StyleSheet.create({
         fontWeight: 'bold',
     },
     modernFooter: {
-        padding: 20,
-        paddingBottom: Platform.OS === 'ios' ? 40 : 20,
-        backgroundColor: 'rgba(15, 23, 42, 0.9)',
+        paddingHorizontal: 20,
+        paddingVertical: 16,
+        paddingBottom: Platform.OS === 'ios' ? 40 : 16,
+        backgroundColor: 'rgba(15, 23, 42, 0.95)',
         borderTopWidth: 1,
         borderTopColor: 'rgba(255,255,255,0.1)',
     },
-    premiumStartButton: {
+    footerButtonRow: {
+        flexDirection: 'row',
+        gap: 12,
+        maxWidth: 600,
+        width: '100%',
+        alignSelf: 'center',
+    },
+    primaryActionBtn: {
+        flex: 2,
         backgroundColor: Colors.brand.gold,
-        paddingVertical: 18,
-        borderRadius: 20,
+        paddingVertical: 14,
+        borderRadius: 16,
         alignItems: 'center',
+        justifyContent: 'center',
         shadowColor: Colors.brand.gold,
         shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.5,
-        shadowRadius: 15,
+        shadowOpacity: 0.3,
+        shadowRadius: 8,
     },
-    premiumStartButtonText: {
+    primaryActionBtnText: {
         color: '#000',
         fontWeight: '900',
-        fontSize: 16,
-        letterSpacing: 2,
+        fontSize: 14,
+        letterSpacing: 1,
+    },
+    smallActionBtn: {
+        flex: 1,
+        backgroundColor: 'rgba(239, 68, 68, 0.1)',
+        paddingVertical: 14,
+        borderRadius: 16,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderWidth: 1.5,
+    },
+    smallActionBtnText: {
+        fontWeight: 'bold',
+        fontSize: 12,
+        letterSpacing: 0.5,
+    },
+    reservesHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        paddingVertical: 12,
+        gap: 12,
+        opacity: 0.6,
+        marginTop: 4,
+    },
+    reservesLine: {
+        flex: 1,
+        height: 1,
+        backgroundColor: '#fff',
+        opacity: 0.2,
+    },
+    reservesTitle: {
+        color: '#fff',
+        fontSize: 10,
+        fontWeight: '900',
+        letterSpacing: 1.5,
     },
 });
